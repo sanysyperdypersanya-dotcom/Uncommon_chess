@@ -1,0 +1,6 @@
+{
+  "name": "ШахАрена 3D",
+  "description": "3D шахова арена з ігровими режимами, варіантами бою, тактичними задачами та візуальними ефектами захоплення фігур.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
