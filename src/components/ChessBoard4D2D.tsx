@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Color, PieceSymbol } from 'chess.js';
 import { ARENA_BACKGROUNDS } from '../data/puzzlesAndModes';
 import { FILES_4D, toSquare4DKey } from '../engine/chess4d';
@@ -22,7 +22,9 @@ interface ChessBoard4D2DProps {
   arenaBgId?: ArenaBackgroundId;
   isFullscreen?: boolean;
   animateMove?: boolean;
+  draggableColor?: Color | null;
   onSquareClick: (sq: Square4DKey) => void;
+  onSquareDrop?: (from: Square4DKey, to: Square4DKey) => void;
 }
 
 function PieceSvg4D({
@@ -115,7 +117,9 @@ export function ChessBoard4D2D({
   arenaBgId = 'studio',
   isFullscreen = false,
   animateMove = true,
+  draggableColor,
   onSquareClick,
+  onSquareDrop,
 }: ChessBoard4D2DProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -124,6 +128,28 @@ export function ChessBoard4D2D({
   const prevMoveIdRef = useRef<number>(snapshot.lastMove?.id ?? -1);
   const animateMoveRef = useRef(animateMove);
   animateMoveRef.current = animateMove;
+  const floatingDragRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickKeyRef = useRef<Square4DKey | null>(null);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const onSquareClickRef = useRef(onSquareClick);
+  const onSquareDropRef = useRef(onSquareDrop);
+  onSquareClickRef.current = onSquareClick;
+  onSquareDropRef.current = onSquareDrop;
+  const [dragVisual, setDragVisual] = useState<{
+    from: Square4DKey;
+    type: PieceSymbol;
+    color: Color;
+    startX: number;
+    startY: number;
+    overKey: Square4DKey | null;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
 
   const activeArenaBg = useMemo(
     () => ARENA_BACKGROUNDS.find((bg) => bg.id === arenaBgId) ?? ARENA_BACKGROUNDS[0],
@@ -240,6 +266,122 @@ export function ChessBoard4D2D({
     return m;
   }, [legalTargets]);
 
+  const effectiveDraggableColor =
+    draggableColor === undefined ? snapshot.turn : draggableColor;
+
+  const hitTestSquare4D = (clientX: number, clientY: number): Square4DKey | null => {
+    const el = document.elementFromPoint(clientX, clientY);
+    const cell = el?.closest('[data-board-sq]') as HTMLElement | null;
+    return (cell?.dataset.boardSq as Square4DKey | undefined) ?? null;
+  };
+
+  const handleSquarePointerDown = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    key: Square4DKey,
+  ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const piece = pieceMap.get(key);
+    const isLegalTarget = legalMap.has(key);
+    if (
+      !piece ||
+      effectiveDraggableColor === null ||
+      piece.color !== effectiveDraggableColor ||
+      isLegalTarget
+    ) {
+      return;
+    }
+
+    e.preventDefault();
+    const wasSelected = selectedSquare === key;
+    suppressClickKeyRef.current = key;
+    if (!wasSelected) {
+      onSquareClickRef.current(key);
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragActivated = false;
+    let currentOver: Square4DKey | null = key;
+
+    const onMove = (ev: PointerEvent) => {
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (!dragActivated && dist > 4) {
+        dragActivated = true;
+        document.body.style.cursor = 'grabbing';
+        currentOver = hitTestSquare4D(ev.clientX, ev.clientY);
+        setDragVisual({
+          from: key,
+          type: piece.type,
+          color: piece.color,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          overKey: currentOver,
+        });
+        return;
+      }
+
+      if (dragActivated) {
+        if (floatingDragRef.current) {
+          floatingDragRef.current.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY}px, 0)`;
+        }
+        const nextOver = hitTestSquare4D(ev.clientX, ev.clientY);
+        if (nextOver !== currentOver) {
+          currentOver = nextOver;
+          setDragVisual((prev) => (prev ? { ...prev, overKey: nextOver } : prev));
+        }
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      document.body.style.cursor = '';
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = cleanup;
+
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      const wasDragging = dragActivated;
+      const dropKey = hitTestSquare4D(ev.clientX, ev.clientY);
+      setDragVisual(null);
+      window.setTimeout(() => {
+        if (suppressClickKeyRef.current === key) {
+          suppressClickKeyRef.current = null;
+        }
+      }, 0);
+
+      if (!wasDragging) {
+        if (wasSelected) onSquareClickRef.current(key);
+        return;
+      }
+
+      if (dropKey && dropKey !== key) {
+        if (onSquareDropRef.current) {
+          onSquareDropRef.current(key, dropKey);
+        } else {
+          onSquareClickRef.current(dropKey);
+        }
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (suppressClickKeyRef.current === key) {
+        suppressClickKeyRef.current = null;
+      }
+      setDragVisual(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
   const rows = flipped ? [0, 1, 2, 3, 4] : [4, 3, 2, 1, 0];
   const cols = flipped ? [4, 3, 2, 1, 0] : [0, 1, 2, 3, 4];
 
@@ -309,7 +451,7 @@ export function ChessBoard4D2D({
                 <span className="text-[#8c877d]">{z === 1 ? 'Upper' : 'Lower'}</span>
               </div>
 
-              <div className="flex-1 grid grid-cols-5 grid-rows-5 w-full h-full">
+              <div className="flex-1 grid grid-cols-5 grid-rows-5 w-full h-full touch-none">
                 {rows.map((y, visRow) =>
                   cols.map((x, visCol) => {
                     const key = toSquare4DKey({ x, y, z, w });
@@ -325,13 +467,30 @@ export function ChessBoard4D2D({
                     const isChecked = snapshot.checkedKingSquare === key;
                     const isDefeated = snapshot.defeatedKingSquare === key;
                     const isBurst = impactBurstKey === key;
+                    const isDragSource = dragVisual?.from === key;
+                    const isDragOver = dragVisual !== null && dragVisual.overKey === key;
+                    const isDraggable =
+                      Boolean(piece) &&
+                      effectiveDraggableColor !== null &&
+                      piece!.color === effectiveDraggableColor &&
+                      !isLegal;
 
                     return (
                       <button
                         key={key}
                         type="button"
-                        onClick={() => onSquareClick(key)}
-                        className="relative flex items-center justify-center w-full h-full cursor-pointer focus:outline-none"
+                        data-board-sq={key}
+                        onPointerDown={(e) => handleSquarePointerDown(e, key)}
+                        onClick={() => {
+                          if (suppressClickKeyRef.current === key) {
+                            suppressClickKeyRef.current = null;
+                            return;
+                          }
+                          onSquareClick(key);
+                        }}
+                        className={`relative flex items-center justify-center w-full h-full focus:outline-none ${
+                          dragVisual ? 'cursor-grabbing' : isDraggable ? 'cursor-grab' : 'cursor-pointer'
+                        }`}
                         style={{ backgroundColor: baseBg }}
                       >
                         {(isSelected || isLastFrom || isLastTo) && (
@@ -386,11 +545,22 @@ export function ChessBoard4D2D({
                         {piece && (
                           <div
                             className={`relative z-10 w-full h-full flex items-center justify-center transition-transform ${animDurationClass} ${
-                              isSelected ? '-translate-y-0.5 scale-110' : ''
-                            } ${isDefeated ? 'rotate-90 opacity-70' : ''}`}
+                              isSelected && !isDragSource ? '-translate-y-0.5 scale-110' : ''
+                            } ${isDefeated ? 'rotate-90 opacity-70' : ''} ${
+                              isDragSource ? 'opacity-0' : ''
+                            }`}
                           >
                             <PieceSvg4D type={piece.type} color={piece.color} theme={theme} />
                           </div>
+                        )}
+
+                        {isDragOver && (
+                          <span
+                            className="absolute inset-0 z-20 pointer-events-none"
+                            style={{
+                              boxShadow: 'inset 0 0 0 2.5px rgba(255, 255, 255, 0.72)',
+                            }}
+                          />
                         )}
 
                         {isLegal && !isCapture && (
@@ -409,6 +579,25 @@ export function ChessBoard4D2D({
           );
         })}
       </div>
+
+      {dragVisual && (
+        <div
+          ref={floatingDragRef}
+          className="fixed top-0 left-0 pointer-events-none z-50"
+          style={{
+            width: `${(clusterPx / 10.5) * 1.15}px`,
+            height: `${(clusterPx / 10.5) * 1.15}px`,
+            marginLeft: `${-((clusterPx / 10.5) * 1.15) / 2}px`,
+            marginTop: `${-((clusterPx / 10.5) * 1.15) / 2}px`,
+            transform: `translate3d(${dragVisual.startX}px, ${dragVisual.startY}px, 0)`,
+            filter: 'drop-shadow(0 8px 14px rgba(0,0,0,0.55))',
+          }}
+        >
+          <div className="w-full h-full flex items-center justify-center">
+            <PieceSvg4D type={dragVisual.type} color={dragVisual.color} theme={theme} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

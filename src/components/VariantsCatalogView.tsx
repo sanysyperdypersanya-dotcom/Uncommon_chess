@@ -24,6 +24,8 @@ const MODE_ICONS: Record<GameModeId, typeof Swords> = {
   'iron-fist': Shield,
   'masked-setup': EyeOff,
   reformer: TrendingUp,
+  'three-player': Users,
+  'four-player': Crown,
 };
 
 function formatGamesCount(count: number): string {

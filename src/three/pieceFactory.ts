@@ -806,3 +806,91 @@ export function createChessPieceMesh(
   group.scale.setScalar(0.92);
   return group;
 }
+
+export type MultiSeatColorKey = 'w' | 'r' | 'b' | 'u' | 'y' | 'g';
+
+export interface MultiPlayerPieceMaterialSet {
+  felt: THREE.MeshStandardMaterial;
+  byColor: Record<
+    MultiSeatColorKey,
+    {
+      body: THREE.MeshPhysicalMaterial;
+      accent: THREE.MeshStandardMaterial;
+    }
+  >;
+}
+
+export function createMultiPlayerPieceMaterialSet(
+  whiteColor: string,
+  whiteAccent: string,
+  blackColor: string,
+  blackAccent: string,
+): MultiPlayerPieceMaterialSet {
+  const makePair = (
+    bodyHex: string,
+    accentHex: string,
+    roughness = 0.36,
+    clearcoat = 0.28,
+  ) => ({
+    body: new THREE.MeshPhysicalMaterial({
+      color: bodyHex,
+      roughness,
+      metalness: 0.04,
+      clearcoat,
+      clearcoatRoughness: 0.32,
+      envMapIntensity: 0.34,
+    }),
+    accent: new THREE.MeshStandardMaterial({
+      color: accentHex,
+      roughness: 0.28,
+      metalness: 0.22,
+      envMapIntensity: 0.4,
+    }),
+  });
+
+  return {
+    felt: new THREE.MeshStandardMaterial({
+      color: 0x1a3824,
+      roughness: 0.96,
+      metalness: 0.0,
+      envMapIntensity: 0.12,
+    }),
+    byColor: {
+      w: makePair(whiteColor, whiteAccent, 0.52, 0.1),
+      b: makePair(blackColor, blackAccent, 0.42, 0.16),
+      r: makePair('#dc2626', '#fbbf24', 0.34, 0.32),
+      u: makePair('#2563eb', '#e2e8f0', 0.34, 0.32),
+      y: makePair('#eab308', '#78350f', 0.34, 0.32),
+      g: makePair('#16a34a', '#fef08a', 0.34, 0.32),
+    },
+  };
+}
+
+export function disposeMultiPlayerPieceMaterialSet(set: MultiPlayerPieceMaterialSet): void {
+  set.felt.dispose();
+  (Object.keys(set.byColor) as MultiSeatColorKey[]).forEach((k) => {
+    set.byColor[k].body.dispose();
+    set.byColor[k].accent.dispose();
+  });
+}
+
+export function createMultiColorPieceMesh(
+  type: PieceSymbol,
+  seatColor: MultiSeatColorKey,
+  materials: MultiPlayerPieceMaterialSet,
+  facingYaw = 0,
+): THREE.Group {
+  const pair = materials.byColor[seatColor];
+  const proxySet: PieceMaterialSet = {
+    whiteBody: pair.body,
+    whiteAccent: pair.accent,
+    blackBody: pair.body,
+    blackAccent: pair.accent,
+    felt: materials.felt,
+    hungryGem: pair.accent as unknown as THREE.MeshPhysicalMaterial,
+  };
+  const group = createChessPieceMesh(type, 'w', proxySet, 'standard');
+  group.rotation.y = facingYaw;
+  return group;
+}
+

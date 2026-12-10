@@ -211,6 +211,26 @@ export const GAME_MODES: GameModeMeta[] = [
     category: 'Hybrid Games',
     defaultTimeControl: '10+0',
   },
+  {
+    id: 'three-player',
+    rarity: 'Uncommon',
+    name: '3-Player Chess',
+    shortDesc: 'Three-way hexagonal Y-board battle for White, Red & Black',
+    rulesSummary:
+      'Three armies clash across 96 hexagonal-sector squares connected at the central Y-junction. Bishops, Rooks, and Queens cross into neighboring territories; checkmating an opponent eliminates their forces until one ruler stands.',
+    category: 'Hybrid Games',
+    defaultTimeControl: '10+0',
+  },
+  {
+    id: 'four-player',
+    rarity: 'Uncommon',
+    name: '4-Player Chess',
+    shortDesc: 'Free-for-all 160-square cross arena for Red, Blue, Yellow & Green',
+    rulesSummary:
+      'Four armies wage free-for-all warfare clockwise around a 14×14 cross-shaped board. Checkmate rivals to eliminate them and claim the crown as the last King standing!',
+    category: 'Hybrid Games',
+    defaultTimeControl: '10+0',
+  },
 ];
 
 export const TIME_CONTROLS: TimeControlOption[] = [

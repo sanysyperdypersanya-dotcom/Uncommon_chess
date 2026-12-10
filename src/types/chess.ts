@@ -16,7 +16,9 @@ export type GameModeId =
   | 'hungry-kings'
   | 'iron-fist'
   | 'masked-setup'
-  | 'reformer';
+  | 'reformer'
+  | 'three-player'
+  | 'four-player';
 
 export type ModeRarity = 'Common' | 'Uncommon';
 
@@ -163,6 +165,7 @@ export interface HistoryPlySnapshot {
   checkedKingSquare: Square | null;
   defeatedKingSquare: Square | null;
   snapshot4d?: Board4DSnapshot;
+  snapshotMulti?: BoardMultiSnapshot;
   unrevealedSquares?: Square[];
 }
 
@@ -232,4 +235,48 @@ export interface Board4DSnapshot {
   checkedKingSquare: Square4DKey | null;
   defeatedKingSquare: Square4DKey | null;
   lastMove: MoveEvent4D | null;
+}
+
+export type MultiPlayerSeatColor = 'w' | 'r' | 'b' | 'u' | 'y' | 'g';
+
+export interface MultiPlayerSeatInfo {
+  color: MultiPlayerSeatColor;
+  label: string;
+  hex: string;
+  alive: boolean;
+  isHuman: boolean;
+  points: number;
+  capturedTypes: PieceSymbol[];
+}
+
+export interface MultiPlayerPieceState {
+  cellId: string;
+  type: PieceSymbol;
+  color: MultiPlayerSeatColor;
+}
+
+export interface MultiPlayerMoveEvent {
+  id: number;
+  from: string;
+  to: string;
+  piece: PieceSymbol;
+  color: MultiPlayerSeatColor;
+  san: string;
+  captured?: PieceSymbol;
+  capturedColor?: MultiPlayerSeatColor;
+  isCheck: boolean;
+  eliminatedColor?: MultiPlayerSeatColor;
+  isPromotion: boolean;
+  promotionPiece?: PieceSymbol;
+  castleRookFrom?: string;
+  castleRookTo?: string;
+}
+
+export interface BoardMultiSnapshot {
+  variant: 'three-player' | 'four-player';
+  turnColor: MultiPlayerSeatColor;
+  seats: MultiPlayerSeatInfo[];
+  pieces: MultiPlayerPieceState[];
+  checkedKingCells: string[];
+  lastMove: MultiPlayerMoveEvent | null;
 }

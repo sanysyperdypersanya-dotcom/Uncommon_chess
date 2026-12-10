@@ -133,6 +133,7 @@ export function MatchSidebar({
 }: MatchSidebarProps) {
   const currentModeMeta = GAME_MODES.find((m) => m.id === selectedMode) ?? GAME_MODES[0];
   const needsBot = selectedMode !== 'local-pvp' && selectedMode !== 'puzzles';
+  const showSideChoice = needsBot && selectedMode !== 'three-player' && selectedMode !== 'four-player';
 
   return (
     <aside className="w-full lg:w-[372px] shrink-0 flex flex-col bg-[#262421] rounded-xl border border-[#35322d] overflow-hidden">
@@ -302,7 +303,7 @@ export function MatchSidebar({
             </div>
 
             {/* Side Choice */}
-            {needsBot && (
+            {showSideChoice && (
               <div>
                 <h3 className="text-xs font-bold text-[#c7c2b8] mb-2">Play As</h3>
                 <div className="grid grid-cols-3 gap-2 p-1 rounded-lg bg-[#1e1d1a] border border-[#35322d]">

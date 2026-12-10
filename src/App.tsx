@@ -3,6 +3,7 @@ import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js';
 import { Camera, Check, ChevronLeft, ChevronRight, EyeOff, FlipVertical, Maximize2, Minimize2, RotateCcw, Shuffle, TrendingUp } from 'lucide-react';
 import { ChessVariantEngine } from './engine/chessVariantEngine';
 import { Chess4DEngine } from './engine/chess4d';
+import { MultiPlayerChessEngine } from './engine/multiPlayerChess';
 import type { MaskedSetupPhase } from './engine/maskedSetup';
 import { hasReformerKingCrossedEquator } from './engine/reformer';
 import {
@@ -15,8 +16,10 @@ import {
 } from './data/puzzlesAndModes';
 import { ChessArena3D } from './three/ChessArena3D';
 import { ChessArena4D3D } from './three/ChessArena4D3D';
+import { ChessArenaMulti3D } from './three/ChessArenaMulti3D';
 import { ChessBoard2D } from './components/ChessBoard2D';
 import { ChessBoard4D2D } from './components/ChessBoard4D2D';
+import { ChessBoardMulti2D } from './components/ChessBoardMulti2D';
 import { LeftSidebar, type NavSection } from './components/LeftSidebar';
 import { PlayerBar } from './components/PlayerBar';
 import { MatchSidebar, type SidebarTab } from './components/MatchSidebar';
@@ -31,6 +34,7 @@ import type {
   BattleMoveEvent,
   BattleVfxStyleId,
   Board4DSnapshot,
+  BoardMultiSnapshot,
   BoardThemeId,
   CameraPresetId,
   GameModeId,
@@ -38,6 +42,7 @@ import type {
   HistoryPlySnapshot,
   MatchRecord,
   MoveHistoryEntry,
+  MultiPlayerSeatColor,
   PieceAnimationStyleId,
   PuzzleItem,
   Square4DKey,
@@ -68,6 +73,7 @@ function loadSolvedPuzzles(): string[] {
 export default function App() {
   const engineRef = useRef<ChessVariantEngine>(new ChessVariantEngine('classic-ai'));
   const engine4dRef = useRef<Chess4DEngine>(new Chess4DEngine());
+  const engineMultiRef = useRef<MultiPlayerChessEngine>(new MultiPlayerChessEngine('three-player'));
   const botTimerRef = useRef<number | null>(null);
   const puzzleReplyTimerRef = useRef<number | null>(null);
   const replayTimerRef = useRef<number | null>(null);
@@ -141,6 +147,19 @@ export default function App() {
     from: Square4DKey;
     to: Square4DKey;
     color: Color;
+  } | null>(null);
+
+  // Live 3-Player & 4-Player Chess state
+  const [multiAllHuman, setMultiAllHuman] = useState<boolean>(false);
+  const [snapshotMulti, setSnapshotMulti] = useState<BoardMultiSnapshot>(() =>
+    engineMultiRef.current.getSnapshot(),
+  );
+  const [selectedCellMulti, setSelectedCellMulti] = useState<string | null>(null);
+  const [legalTargetsMulti, setLegalTargetsMulti] = useState<{ to: string; isCapture: boolean }[]>([]);
+  const [pendingPromotionMulti, setPendingPromotionMulti] = useState<{
+    from: string;
+    to: string;
+    color: MultiPlayerSeatColor;
   } | null>(null);
 
   // Clocks
@@ -275,7 +294,10 @@ export default function App() {
       const tc = TIME_CONTROLS.find((t) => t.id === targetTcId) ?? TIME_CONTROLS[3];
 
       const resolvedColor: Color =
-        targetMode === 'local-pvp' || targetMode === 'puzzles'
+        targetMode === 'local-pvp' ||
+        targetMode === 'puzzles' ||
+        targetMode === 'three-player' ||
+        targetMode === 'four-player'
           ? 'w'
           : playerColorChoice === 'random'
             ? Math.random() < 0.5
@@ -283,7 +305,24 @@ export default function App() {
               : 'b'
             : playerColorChoice;
 
-      if (targetMode === 'chess-4d') {
+      if (targetMode === 'three-player' || targetMode === 'four-player') {
+        engineMultiRef.current.reset(targetMode, multiAllHuman);
+        const initMulti = engineMultiRef.current.getSnapshot();
+        setSnapshotMulti(initMulti);
+        setSelectedCellMulti(null);
+        setLegalTargetsMulti([]);
+        setPendingPromotionMulti(null);
+        setPlySnapshots([
+          {
+            ply: 0,
+            fen: targetMode,
+            lastMove: null,
+            checkedKingSquare: null,
+            defeatedKingSquare: null,
+            snapshotMulti: initMulti,
+          },
+        ]);
+      } else if (targetMode === 'chess-4d') {
         engine4dRef.current.reset();
         const init4d = engine4dRef.current.getSnapshot();
         setSnapshot4d(init4d);
@@ -340,7 +379,12 @@ export default function App() {
       setShowGameOverModal(false);
       setPendingPromotion(null);
 
-      if (tc.initialSeconds > 0 && targetMode !== 'puzzles') {
+      if (
+        tc.initialSeconds > 0 &&
+        targetMode !== 'puzzles' &&
+        targetMode !== 'three-player' &&
+        targetMode !== 'four-player'
+      ) {
         setWhiteTime(tc.initialSeconds);
         setBlackTime(tc.initialSeconds);
       } else {
@@ -349,7 +393,7 @@ export default function App() {
       }
       setSidebarTab('moves');
     },
-    [clearPendingTimers, playerColorChoice, setupMode, timeControlId],
+    [clearPendingTimers, multiAllHuman, playerColorChoice, setupMode, timeControlId],
   );
 
   const loadPuzzle = useCallback(
@@ -767,6 +811,101 @@ export default function App() {
     ],
   );
 
+  const executeMoveOnMultiEngine = useCallback(
+    (from: string, to: string, promotion?: PieceSymbol) => {
+      const engineMulti = engineMultiRef.current;
+      const moveEvt = engineMulti.makeMove(from, to, promotion);
+      if (!moveEvt) return null;
+
+      if (moveEvt.captured || moveEvt.eliminatedColor) {
+        soundEngine.playCapture();
+      } else if (moveEvt.castleRookFrom) {
+        soundEngine.playCastle();
+      } else {
+        soundEngine.playMove();
+      }
+      if (moveEvt.isCheck && !moveEvt.eliminatedColor) {
+        window.setTimeout(() => soundEngine.playCheck(), 90);
+      }
+
+      const nextSnap = engineMulti.getSnapshot();
+      const newHalfPlies = halfMovePlies + 1;
+      const newCaptures = capturesCount + (moveEvt.captured ? 1 : 0);
+
+      if (reviewPly === null) {
+        setAnimateBoardMove(true);
+      }
+      setSnapshotMulti(nextSnap);
+      setSelectedCellMulti(null);
+      setLegalTargetsMulti([]);
+      setHalfMovePlies(newHalfPlies);
+      setCapturesCount(newCaptures);
+      setPlySnapshots((prev) => [
+        ...prev,
+        {
+          ply: prev.length,
+          fen: nextSnap.variant,
+          lastMove: null,
+          checkedKingSquare: null,
+          defeatedKingSquare: null,
+          snapshotMulti: nextSnap,
+        },
+      ]);
+
+      const seatTagMap: Record<MultiPlayerSeatColor, string> = {
+        w: 'W',
+        r: 'R',
+        b: 'B',
+        u: 'U',
+        y: 'Y',
+        g: 'G',
+      };
+      const taggedSan = `${seatTagMap[moveEvt.color]}:${moveEvt.san}`;
+      setMovesHistory((prev) => {
+        const copy = [...prev];
+        if (copy.length === 0 || copy[copy.length - 1].black) {
+          copy.push({
+            moveNumber: copy.length + 1,
+            white: {
+              ply: newHalfPlies,
+              san: taggedSan,
+              fen: nextSnap.variant,
+              isCapture: Boolean(moveEvt.captured),
+              isCheck: moveEvt.isCheck,
+            },
+          });
+        } else {
+          const last = { ...copy[copy.length - 1] };
+          last.black = {
+            ply: newHalfPlies,
+            san: taggedSan,
+            fen: nextSnap.variant,
+            isCapture: Boolean(moveEvt.captured),
+            isCheck: moveEvt.isCheck,
+          };
+          copy[copy.length - 1] = last;
+        }
+        return copy;
+      });
+
+      const overInfo = engineMulti.getGameOverInfo();
+      if (overInfo) {
+        setGameOver(overInfo);
+        setShowGameOverModal(true);
+        const totalMovesCount = Math.ceil(newHalfPlies / 2);
+        recordFinishedMatch(overInfo, totalMovesCount, newCaptures, activeMode, 'w');
+        if (overInfo.winner === 'w') {
+          soundEngine.playVictory();
+        } else if (overInfo.winner !== 'draw') {
+          soundEngine.playDefeat();
+        }
+      }
+
+      return moveEvt;
+    },
+    [activeMode, capturesCount, halfMovePlies, recordFinishedMatch, reviewPly],
+  );
+
   const handleSkipMobilization = useCallback(() => {
     if (gameOver || activeMode !== 'iron-fist') return;
     const engine = engineRef.current;
@@ -878,7 +1017,30 @@ export default function App() {
   useEffect(() => {
     if (activeMode === 'local-pvp' || activeMode === 'puzzles') return;
     if (activeMode === 'masked-setup' && maskedPhase !== 'playing') return;
-    if (gameOver || pendingPromotion || pendingPromotion4d) return;
+    if (gameOver || pendingPromotion || pendingPromotion4d || pendingPromotionMulti) return;
+
+    const isMulti = activeMode === 'three-player' || activeMode === 'four-player';
+    if (isMulti) {
+      if (engineMultiRef.current.isTurnHuman()) return;
+      setIsBotThinking(true);
+      botTimerRef.current = window.setTimeout(() => {
+        const bestMulti = engineMultiRef.current.computeBestBotMove(
+          activeBot.depth,
+          activeBot.randomness,
+        );
+        setIsBotThinking(false);
+        if (bestMulti) {
+          executeMoveOnMultiEngine(bestMulti.from, bestMulti.to, bestMulti.promotion);
+        }
+      }, 520);
+      return () => {
+        if (botTimerRef.current !== null) {
+          window.clearTimeout(botTimerRef.current);
+          botTimerRef.current = null;
+        }
+      };
+    }
+
     if (turn === playerColor) return;
 
     setIsBotThinking(true);
@@ -915,19 +1077,31 @@ export default function App() {
     activeMode,
     executeMoveOn4DEngine,
     executeMoveOnEngine,
+    executeMoveOnMultiEngine,
     gameOver,
     halfMovePlies,
     handleSkipMobilization,
     maskedPhase,
+    multiAllHuman,
     pendingPromotion,
     pendingPromotion4d,
+    pendingPromotionMulti,
     playerColor,
+    snapshotMulti.turnColor,
     turn,
   ]);
 
   // Countdown Clocks
   useEffect(() => {
-    if (activeMode === 'puzzles' || gameOver || halfMovePlies === 0) return;
+    if (
+      activeMode === 'puzzles' ||
+      activeMode === 'three-player' ||
+      activeMode === 'four-player' ||
+      gameOver ||
+      halfMovePlies === 0
+    ) {
+      return;
+    }
     if (activeMode === 'masked-setup' && maskedPhase === 'setup') return;
     if (whiteTime === null || blackTime === null) return;
 
@@ -1007,6 +1181,11 @@ export default function App() {
     isReviewing && displayedSnapshot?.snapshot4d ? displayedSnapshot.snapshot4d : snapshot4d;
   const displayedSelectedSquare4d = isReviewing ? null : selectedSquare4d;
   const displayedLegalTargets4d = isReviewing ? [] : legalTargets4d;
+  const displayedSnapshotMulti =
+    isReviewing && displayedSnapshot?.snapshotMulti ? displayedSnapshot.snapshotMulti : snapshotMulti;
+  const displayedSelectedCellMulti = isReviewing ? null : selectedCellMulti;
+  const displayedLegalTargetsMulti = isReviewing ? [] : legalTargetsMulti;
+  const isMultiMode = activeMode === 'three-player' || activeMode === 'four-player';
 
   const stepToPly = useCallback(
     (target: number | null) => {
@@ -1057,7 +1236,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (navSection !== 'play' && navSection !== 'puzzles') return;
-      if (pendingPromotion || pendingPromotion4d) return;
+      if (pendingPromotion || pendingPromotion4d || pendingPromotionMulti) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -1086,6 +1265,7 @@ export default function App() {
     navSection,
     pendingPromotion,
     pendingPromotion4d,
+    pendingPromotionMulti,
     stepToPly,
     totalPlies,
   ]);
@@ -1261,6 +1441,199 @@ export default function App() {
     ],
   );
 
+  const handleCellMultiClick = useCallback(
+    (cellId: string) => {
+      if (isReviewing) {
+        stepToPly(null);
+        return;
+      }
+      if (gameOver || isBotThinking || pendingPromotionMulti) return;
+      const engineMulti = engineMultiRef.current;
+      if (!engineMulti.isTurnHuman()) return;
+
+      if (selectedCellMulti) {
+        const matchTarget = legalTargetsMulti.find((t) => t.to === cellId);
+        if (matchTarget) {
+          if (engineMulti.isPromotionMove(selectedCellMulti, cellId)) {
+            const p = engineMulti.getPieceAt(selectedCellMulti);
+            setPendingPromotionMulti({
+              from: selectedCellMulti,
+              to: cellId,
+              color: p?.color ?? engineMulti.getTurnColor(),
+            });
+            return;
+          }
+          executeMoveOnMultiEngine(selectedCellMulti, cellId);
+          return;
+        }
+      }
+
+      const clicked = engineMulti.getPieceAt(cellId);
+      const activeSeatColor = engineMulti.getTurnColor();
+      if (clicked && clicked.color === activeSeatColor) {
+        if (selectedCellMulti === cellId) {
+          setSelectedCellMulti(null);
+          setLegalTargetsMulti([]);
+          return;
+        }
+        setSelectedCellMulti(cellId);
+        setLegalTargetsMulti(engineMulti.getLegalTargetsForCell(cellId));
+      } else {
+        setSelectedCellMulti(null);
+        setLegalTargetsMulti([]);
+      }
+    },
+    [
+      executeMoveOnMultiEngine,
+      gameOver,
+      isBotThinking,
+      isReviewing,
+      legalTargetsMulti,
+      pendingPromotionMulti,
+      selectedCellMulti,
+      stepToPly,
+    ],
+  );
+
+  const handleSquareDrop = useCallback(
+    (from: Square, to: Square) => {
+      if (isReviewing || gameOver || isBotThinking || pendingPromotion) return;
+      if (activeMode === 'puzzles' && puzzleStatus === 'solved') return;
+      if (from === to) return;
+
+      const engine = engineRef.current;
+
+      if (activeMode === 'masked-setup' && maskedPhase === 'setup') {
+        const deployZone = engine.getMaskedDeploymentSquares();
+        if (!deployZone.includes(from) || !deployZone.includes(to)) return;
+        const fromPiece = engine.chess.get(from);
+        if (!fromPiece || fromPiece.color !== playerColor) return;
+        if (engine.swapMaskedSetupPieces(from, to)) {
+          soundEngine.playMove();
+          const nextFen = engine.getFen();
+          const nextUnrev = engine.getMaskedUnrevealedSquares();
+          setAnimateBoardMove(false);
+          setFen(nextFen);
+          setUnrevealedSquares(nextUnrev);
+          setPlySnapshots([
+            {
+              ply: 0,
+              fen: nextFen,
+              lastMove: null,
+              checkedKingSquare: null,
+              defeatedKingSquare: null,
+              unrevealedSquares: nextUnrev,
+            },
+          ]);
+        }
+        setSelectedSquare(null);
+        setLegalTargets([]);
+        return;
+      }
+
+      if (activeMode !== 'local-pvp' && turn !== playerColor) return;
+      if (engine.mode === 'bishop-checkers' && engine.forcedMultiJumpSquare && engine.forcedMultiJumpSquare !== from) {
+        return;
+      }
+
+      const piece = engine.chess.get(from);
+      if (!piece || piece.color !== turn) return;
+
+      const targets = engine.getLegalTargetsForSquare(from);
+      if (!targets.some((t) => t.to === to)) {
+        setSelectedSquare(null);
+        setLegalTargets([]);
+        return;
+      }
+
+      const isPromoRank =
+        activeMode !== 'bishop-checkers' &&
+        piece.type === 'p' &&
+        ((piece.color === 'w' && to[1] === '8') || (piece.color === 'b' && to[1] === '1'));
+
+      if (isPromoRank) {
+        setPendingPromotion({ from, to, color: piece.color });
+        return;
+      }
+
+      executeMoveOnEngine(from, to);
+    },
+    [
+      activeMode,
+      executeMoveOnEngine,
+      gameOver,
+      isBotThinking,
+      isReviewing,
+      maskedPhase,
+      pendingPromotion,
+      playerColor,
+      puzzleStatus,
+      turn,
+    ],
+  );
+
+  const handleSquare4DDrop = useCallback(
+    (from: Square4DKey, to: Square4DKey) => {
+      if (isReviewing || gameOver || isBotThinking || pendingPromotion4d) return;
+      if (turn !== playerColor || from === to) return;
+
+      const engine4d = engine4dRef.current;
+      const piece = engine4d.getPieceAt(from);
+      if (!piece || piece.color !== turn) return;
+
+      const targets = engine4d.getLegalTargetsForSquare(from);
+      if (!targets.some((t) => t.to === to)) {
+        setSelectedSquare4d(null);
+        setLegalTargets4d([]);
+        return;
+      }
+
+      if (engine4d.isPromotionMove(from, to)) {
+        setPendingPromotion4d({ from, to, color: piece.color });
+        return;
+      }
+
+      executeMoveOn4DEngine(from, to);
+    },
+    [executeMoveOn4DEngine, gameOver, isBotThinking, isReviewing, pendingPromotion4d, playerColor, turn],
+  );
+
+  const handleCellMultiDrop = useCallback(
+    (from: string, to: string) => {
+      if (isReviewing || gameOver || isBotThinking || pendingPromotionMulti) return;
+      if (from === to) return;
+
+      const engineMulti = engineMultiRef.current;
+      if (!engineMulti.isTurnHuman()) return;
+
+      const activeSeatColor = engineMulti.getTurnColor();
+      const piece = engineMulti.getPieceAt(from);
+      if (!piece || piece.color !== activeSeatColor) return;
+
+      const targets = engineMulti.getLegalTargetsForCell(from);
+      if (!targets.some((t) => t.to === to)) {
+        setSelectedCellMulti(null);
+        setLegalTargetsMulti([]);
+        return;
+      }
+
+      if (engineMulti.isPromotionMove(from, to)) {
+        setPendingPromotionMulti({ from, to, color: piece.color });
+        return;
+      }
+
+      executeMoveOnMultiEngine(from, to);
+    },
+    [executeMoveOnMultiEngine, gameOver, isBotThinking, isReviewing, pendingPromotionMulti],
+  );
+
+  const handleToggleMultiAllHuman = useCallback(() => {
+    const next = !multiAllHuman;
+    setMultiAllHuman(next);
+    engineMultiRef.current.setAllHuman(next);
+    setSnapshotMulti(engineMultiRef.current.getSnapshot());
+  }, [multiAllHuman]);
+
   const handleUndoMove = () => {
     if (gameOver || isBotThinking || activeMode === 'puzzles') return;
     if (replayTimerRef.current !== null) {
@@ -1269,6 +1642,38 @@ export default function App() {
     }
     setReviewPly(null);
     setAnimateBoardMove(false);
+
+    if (activeMode === 'three-player' || activeMode === 'four-player') {
+      const engineMulti = engineMultiRef.current;
+      let undone = engineMulti.undoLastSteps(1);
+      if (!multiAllHuman) {
+        while (!engineMulti.isTurnHuman() && halfMovePlies - undone > 0) {
+          const more = engineMulti.undoLastSteps(1);
+          if (more === 0) break;
+          undone += more;
+        }
+      }
+      if (undone === 0) return;
+      setSnapshotMulti(engineMulti.getSnapshot());
+      setSelectedCellMulti(null);
+      setLegalTargetsMulti([]);
+      setHalfMovePlies((p) => Math.max(0, p - undone));
+      setPlySnapshots((prev) => prev.slice(0, Math.max(1, prev.length - undone)));
+      setMovesHistory((prev) => {
+        const next = [...prev];
+        for (let i = 0; i < undone; i++) {
+          const last = next[next.length - 1];
+          if (!last) break;
+          if (last.black) {
+            next[next.length - 1] = { moveNumber: last.moveNumber, white: last.white };
+          } else {
+            next.pop();
+          }
+        }
+        return next;
+      });
+      return;
+    }
 
     if (activeMode === 'chess-4d') {
       const undone = engine4dRef.current.undoLastSteps(2);
@@ -1380,6 +1785,19 @@ export default function App() {
   const handleResign = () => {
     if (gameOver || activeMode === 'puzzles') return;
     clearPendingTimers();
+    if (activeMode === 'three-player' || activeMode === 'four-player') {
+      const activeSeat = snapshotMulti.seats.find((s) => s.color === snapshotMulti.turnColor);
+      const info: GameOverInfo = {
+        winner: 'b',
+        title: `${activeSeat?.label ?? 'Player'} Resigned`,
+        reason: 'Match ended by resignation',
+      };
+      setGameOver(info);
+      setShowGameOverModal(true);
+      soundEngine.playDefeat();
+      recordFinishedMatch(info, Math.ceil(halfMovePlies / 2), capturesCount, activeMode, 'w');
+      return;
+    }
     const winner: Color = activeMode === 'local-pvp' ? (turn === 'w' ? 'b' : 'w') : playerColor === 'w' ? 'b' : 'w';
     const info: GameOverInfo = {
       winner,
@@ -1640,8 +2058,89 @@ export default function App() {
               </div>
             </div>
 
-            {/* Opponent Bar */}
-            <PlayerBar {...getPlayerProps(topColor)} />
+            {/* Opponent Bar or Multi-Player Seat Strip */}
+            {isMultiMode ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className={`flex-1 grid gap-1.5 min-w-0 ${
+                    displayedSnapshotMulti.seats.length === 3 ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+                  }`}
+                >
+                  {displayedSnapshotMulti.seats.map((seat) => {
+                    const isTurn = !gameOver && displayedSnapshotMulti.turnColor === seat.color;
+                    return (
+                      <div
+                        key={seat.color}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border text-xs transition-colors ${
+                          !seat.alive
+                            ? 'bg-[#1c1b18] border-[#2e2c28] opacity-45'
+                            : isTurn
+                              ? 'bg-[#2c2a24] border-[#81b64c]'
+                              : 'bg-[#24221e] border-[#35322d]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-3 h-3 rounded-sm shrink-0 border border-white/25"
+                            style={{ backgroundColor: seat.hex }}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold text-white truncate leading-tight">{seat.label}</div>
+                            <div className="text-[10px] text-[#9c978d] leading-tight">
+                              {!seat.alive
+                                ? 'Eliminated'
+                                : seat.isHuman
+                                  ? 'Human'
+                                  : isTurn && isBotThinking
+                                    ? 'Thinking...'
+                                    : activeBot.name}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] font-bold text-[#e2dfd7] shrink-0">
+                          {seat.points}p
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="flex items-center p-0.5 rounded-md bg-[#262421] border border-[#383530] shrink-0"
+                  role="group"
+                  aria-label="Multi-player control mode"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (multiAllHuman) handleToggleMultiAllHuman();
+                    }}
+                    className={`px-2 py-1 rounded text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      !multiAllHuman
+                        ? 'bg-[#81b64c] text-[#151910]'
+                        : 'text-[#b5b0a6] hover:text-white'
+                    }`}
+                  >
+                    vs Bots
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!multiAllHuman) handleToggleMultiAllHuman();
+                    }}
+                    className={`px-2 py-1 rounded text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      multiAllHuman
+                        ? 'bg-[#81b64c] text-[#151910]'
+                        : 'text-[#b5b0a6] hover:text-white'
+                    }`}
+                  >
+                    Pass &amp; Play
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <PlayerBar {...getPlayerProps(topColor)} />
+            )}
 
             {activeMode === 'iron-fist' &&
               ironFistMobilizationTurn === playerColor &&
@@ -1877,7 +2376,42 @@ export default function App() {
                 </div>
               )}
 
-              {activeMode === 'chess-4d' ? (
+              {isMultiMode ? (
+                boardViewMode === '2d' ? (
+                  <ChessBoardMulti2D
+                    key={`multi-2d-${displayedSnapshotMulti.variant}`}
+                    snapshot={displayedSnapshotMulti}
+                    selectedCell={displayedSelectedCellMulti}
+                    legalTargets={displayedLegalTargetsMulti}
+                    flipped={flipped}
+                    theme={activeTheme}
+                    vfxStyle={activeVfx}
+                    pieceAnimStyle={pieceAnimStyle}
+                    arenaBgId={arenaBgId}
+                    isFullscreen={isBoardFullscreen}
+                    animateMove={animateBoardMove}
+                    canDrag={!isReviewing && !gameOver && !isBotThinking && !pendingPromotionMulti && engineMultiRef.current.isTurnHuman()}
+                    onCellClick={handleCellMultiClick}
+                    onCellDrop={handleCellMultiDrop}
+                  />
+                ) : (
+                  <ChessArenaMulti3D
+                    key={`multi-3d-${displayedSnapshotMulti.variant}`}
+                    snapshot={displayedSnapshotMulti}
+                    selectedCell={displayedSelectedCellMulti}
+                    legalTargets={displayedLegalTargetsMulti}
+                    flipped={flipped}
+                    theme={activeTheme}
+                    vfxStyle={activeVfx}
+                    cameraPreset={cameraPreset}
+                    pieceAnimStyle={pieceAnimStyle}
+                    arenaBgId={arenaBgId}
+                    isFullscreen={isBoardFullscreen}
+                    animateMove={animateBoardMove}
+                    onCellClick={handleCellMultiClick}
+                  />
+                )
+              ) : activeMode === 'chess-4d' ? (
                 boardViewMode === '2d' ? (
                   <ChessBoard4D2D
                     snapshot={displayedSnapshot4d}
@@ -1890,7 +2424,9 @@ export default function App() {
                     arenaBgId={arenaBgId}
                     isFullscreen={isBoardFullscreen}
                     animateMove={animateBoardMove}
+                    draggableColor={!isReviewing && !gameOver && !isBotThinking && !pendingPromotion4d && turn === playerColor ? turn : null}
                     onSquareClick={handleSquare4DClick}
+                    onSquareDrop={handleSquare4DDrop}
                   />
                 ) : (
                   <ChessArena4D3D
@@ -1928,7 +2464,17 @@ export default function App() {
                   viewerColor={playerColor}
                   revealAll={Boolean(gameOver)}
                   setupHighlightSquares={setupHighlightSquares}
+                  draggableColor={
+                    isReviewing || gameOver || isBotThinking || pendingPromotion || (activeMode === 'puzzles' && puzzleStatus === 'solved')
+                      ? null
+                      : activeMode === 'masked-setup' && maskedPhase === 'setup'
+                        ? playerColor
+                        : activeMode === 'local-pvp' || turn === playerColor
+                          ? turn
+                          : null
+                  }
                   onSquareClick={handleSquareClick}
+                  onSquareDrop={handleSquareDrop}
                 />
               ) : (
                 <ChessArena3D
@@ -1989,6 +2535,22 @@ export default function App() {
                 />
               )}
 
+              {pendingPromotionMulti && (
+                <PromotionModal
+                  color={pendingPromotionMulti.color === 'b' ? 'b' : 'w'}
+                  onSelect={(piece) => {
+                    const { from, to } = pendingPromotionMulti;
+                    setPendingPromotionMulti(null);
+                    executeMoveOnMultiEngine(from, to, piece);
+                  }}
+                  onCancel={() => {
+                    setPendingPromotionMulti(null);
+                    setSelectedCellMulti(null);
+                    setLegalTargetsMulti([]);
+                  }}
+                />
+              )}
+
               {gameOver && showGameOverModal && (
                 <GameOverModal
                   info={gameOver}
@@ -2000,8 +2562,8 @@ export default function App() {
               )}
             </div>
 
-            {/* Player Bar */}
-            <PlayerBar {...getPlayerProps(bottomColor)} />
+            {/* Player Bar (2-player modes only; multi-player uses unified Seat Strip above) */}
+            {!isMultiMode && <PlayerBar {...getPlayerProps(bottomColor)} />}
           </section>
 
           {/* Right Chess.com Sidebar */}

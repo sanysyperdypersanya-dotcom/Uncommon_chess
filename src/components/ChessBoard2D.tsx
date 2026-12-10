@@ -32,7 +32,9 @@ interface ChessBoard2DProps {
   viewerColor?: Color;
   revealAll?: boolean;
   setupHighlightSquares?: Square[];
+  draggableColor?: Color | null;
   onSquareClick: (sq: Square) => void;
+  onSquareDrop?: (from: Square, to: Square) => void;
 }
 
 function MaskedPieceSvg({ color, theme }: { color: Color; theme: BoardThemeConfig }) {
@@ -210,7 +212,9 @@ export function ChessBoard2D({
   viewerColor = 'w',
   revealAll = false,
   setupHighlightSquares = [],
+  draggableColor,
   onSquareClick,
+  onSquareDrop,
 }: ChessBoard2DProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -224,14 +228,39 @@ export function ChessBoard2D({
   const moveAnimRafRef = useRef<number | null>(null);
   const animPieceRef = useRef<HTMLDivElement | null>(null);
 
+  const floatingDragRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickSqRef = useRef<Square | null>(null);
+  const suppressNextSlideRef = useRef<boolean>(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const [dragVisual, setDragVisual] = useState<{
+    from: Square;
+    type: PieceSymbol;
+    color: Color;
+    isMasked: boolean;
+    startX: number;
+    startY: number;
+    overSq: Square | null;
+  } | null>(null);
+
   const boardPxRef = useRef(boardPx);
   const flippedRef = useRef(flipped);
   const pieceAnimStyleRef = useRef(pieceAnimStyle);
   const animateMoveRef = useRef(animateMove);
+  const onSquareClickRef = useRef(onSquareClick);
+  const onSquareDropRef = useRef(onSquareDrop);
   boardPxRef.current = boardPx;
   flippedRef.current = flipped;
   pieceAnimStyleRef.current = pieceAnimStyle;
   animateMoveRef.current = animateMove;
+  onSquareClickRef.current = onSquareClick;
+  onSquareDropRef.current = onSquareDrop;
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
 
   const activeArenaBg = useMemo(
     () => ARENA_BACKGROUNDS.find((bg) => bg.id === arenaBgId) ?? ARENA_BACKGROUNDS[0],
@@ -319,6 +348,138 @@ export function ChessBoard2D({
     () => new Set<Square>(setupHighlightSquares),
     [setupHighlightSquares],
   );
+  const legalMapRef = useRef(legalMap);
+  legalMapRef.current = legalMap;
+  const activeTurn: Color = fen.split(' ')[1] === 'b' ? 'b' : 'w';
+  const effectiveDraggableColor =
+    draggableColor === undefined ? activeTurn : draggableColor;
+
+  const hitTestSquare = (clientX: number, clientY: number): Square | null => {
+    const el = document.elementFromPoint(clientX, clientY);
+    const cell = el?.closest('[data-board-sq]') as HTMLElement | null;
+    return (cell?.dataset.boardSq as Square | undefined) ?? null;
+  };
+
+  const handleSquarePointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    sq: Square,
+  ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const piece = boardMap.get(sq);
+    const isLegalTarget = legalMap.has(sq);
+    const isDraggablePiece =
+      Boolean(piece) &&
+      effectiveDraggableColor !== null &&
+      piece!.color === effectiveDraggableColor &&
+      !isLegalTarget;
+
+    if (!isDraggablePiece || !piece) return;
+
+    e.preventDefault();
+    const wasSelected = selectedSquare === sq;
+    suppressClickSqRef.current = sq;
+
+    if (!wasSelected) {
+      onSquareClickRef.current(sq);
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragActivated = false;
+    let currentOverSq: Square | null = sq;
+    const isMasked =
+      mode === 'masked-setup' &&
+      !revealAll &&
+      piece.color !== viewerColor &&
+      unrevealedSet.has(sq);
+
+    const onMove = (ev: PointerEvent) => {
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (!dragActivated && dist > 4) {
+        dragActivated = true;
+        document.body.style.cursor = 'grabbing';
+        currentOverSq = hitTestSquare(ev.clientX, ev.clientY);
+        setDragVisual({
+          from: sq,
+          type: piece.type,
+          color: piece.color,
+          isMasked,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          overSq: currentOverSq,
+        });
+        return;
+      }
+
+      if (dragActivated) {
+        if (floatingDragRef.current) {
+          floatingDragRef.current.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY}px, 0)`;
+        }
+        const nextOver = hitTestSquare(ev.clientX, ev.clientY);
+        if (nextOver !== currentOverSq) {
+          currentOverSq = nextOver;
+          setDragVisual((prev) => (prev ? { ...prev, overSq: nextOver } : prev));
+        }
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      document.body.style.cursor = '';
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = cleanup;
+
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      const wasDragging = dragActivated;
+      const dropSq = hitTestSquare(ev.clientX, ev.clientY);
+      setDragVisual(null);
+      window.setTimeout(() => {
+        if (suppressClickSqRef.current === sq) {
+          suppressClickSqRef.current = null;
+        }
+      }, 0);
+
+      if (!wasDragging) {
+        if (wasSelected) {
+          onSquareClickRef.current(sq);
+        }
+        return;
+      }
+
+      if (dropSq && dropSq !== sq) {
+        if (legalMapRef.current.has(dropSq)) {
+          suppressNextSlideRef.current = true;
+          requestAnimationFrame(() => {
+            suppressNextSlideRef.current = false;
+          });
+        }
+        if (onSquareDropRef.current) {
+          onSquareDropRef.current(sq, dropSq);
+        } else {
+          onSquareClickRef.current(dropSq);
+        }
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (suppressClickSqRef.current === sq) {
+        suppressClickSqRef.current = null;
+      }
+      setDragVisual(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   // Trigger 2D battle capture / atomic explosion particle burst
   useEffect(() => {
@@ -483,6 +644,10 @@ export function ChessBoard2D({
     }
     if (lastMove.id === prevAnimMoveIdRef.current) return;
     prevAnimMoveIdRef.current = lastMove.id;
+    if (suppressNextSlideRef.current) {
+      suppressNextSlideRef.current = false;
+      return;
+    }
     if (!animateMoveRef.current) return;
 
     if (!el) return;
@@ -835,7 +1000,7 @@ export function ChessBoard2D({
         className="relative z-10 rounded-md overflow-hidden shadow-2xl border-4 shrink-0"
         style={{ width: `${boardPx}px`, height: `${boardPx}px`, borderColor: theme.frameColor }}
       >
-        <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
+        <div className="grid grid-cols-8 grid-rows-8 w-full h-full touch-none">
           {rows.map((rIdx, visRow) =>
             cols.map((fIdx, visCol) => {
               const sq = `${FILES[fIdx]}${rIdx + 1}` as Square;
@@ -851,6 +1016,13 @@ export function ChessBoard2D({
               const isChecked = checkedKingSquare === sq;
               const isDefeated = defeatedKingSquare === sq;
               const isKothCenter = mode === 'king-of-the-hill' && KOTH_CENTER_SQUARES.has(sq);
+              const isDragSource = dragVisual?.from === sq;
+              const isDragOver = dragVisual !== null && dragVisual.overSq === sq;
+              const isDraggable =
+                Boolean(piece) &&
+                effectiveDraggableColor !== null &&
+                piece!.color === effectiveDraggableColor &&
+                !isLegal;
               const inCommandZone =
                 commandKingCoords !== null &&
                 fIdx >= commandKingCoords.minF &&
@@ -878,8 +1050,18 @@ export function ChessBoard2D({
                 <button
                   key={sq}
                   type="button"
-                  onClick={() => onSquareClick(sq)}
-                  className="relative flex items-center justify-center w-full h-full cursor-pointer focus:outline-none"
+                  data-board-sq={sq}
+                  onPointerDown={(e) => handleSquarePointerDown(e, sq)}
+                  onClick={() => {
+                    if (suppressClickSqRef.current === sq) {
+                      suppressClickSqRef.current = null;
+                      return;
+                    }
+                    onSquareClick(sq);
+                  }}
+                  className={`relative flex items-center justify-center w-full h-full focus:outline-none ${
+                    dragVisual ? 'cursor-grabbing' : isDraggable ? 'cursor-grab' : 'cursor-pointer'
+                  }`}
                   style={{ backgroundColor: baseBg }}
                 >
                   {/* Last move & selection overlays (Chess.com tint) */}
@@ -962,8 +1144,10 @@ export function ChessBoard2D({
                     <div
                       ref={isLastTo ? animPieceRef : undefined}
                       className={`relative z-10 w-full h-full flex items-center justify-center transition-transform duration-150 ${
-                        isSelected ? '-translate-y-0.5 scale-105' : ''
-                      } ${isDefeated ? 'rotate-90 opacity-75' : ''}`}
+                        isSelected && !isDragSource ? '-translate-y-0.5 scale-105' : ''
+                      } ${isDefeated ? 'rotate-90 opacity-75' : ''} ${
+                        isDragSource ? 'opacity-0' : ''
+                      }`}
                     >
                       {mode === 'masked-setup' &&
                       !revealAll &&
@@ -992,6 +1176,16 @@ export function ChessBoard2D({
                         </>
                       )}
                     </div>
+                  )}
+
+                  {/* Chess.com drag-over drop ring */}
+                  {isDragOver && (
+                    <span
+                      className="absolute inset-0 z-20 pointer-events-none"
+                      style={{
+                        boxShadow: 'inset 0 0 0 3px rgba(255, 255, 255, 0.72)',
+                      }}
+                    />
                   )}
 
                   {/* Chess.com legal move indicator */}
@@ -1034,6 +1228,35 @@ export function ChessBoard2D({
           className="absolute inset-0 w-full h-full pointer-events-none z-30"
         />
       </div>
+
+      {/* Floating Chess.com-style dragged piece centered under cursor */}
+      {dragVisual && (
+        <div
+          ref={floatingDragRef}
+          className="fixed top-0 left-0 pointer-events-none z-50"
+          style={{
+            width: `${(boardPx / 8) * 1.15}px`,
+            height: `${(boardPx / 8) * 1.15}px`,
+            marginLeft: `${-((boardPx / 8) * 1.15) / 2}px`,
+            marginTop: `${-((boardPx / 8) * 1.15) / 2}px`,
+            transform: `translate3d(${dragVisual.startX}px, ${dragVisual.startY}px, 0)`,
+            filter: 'drop-shadow(0 10px 16px rgba(0,0,0,0.55))',
+          }}
+        >
+          <div className="w-full h-full flex items-center justify-center">
+            {dragVisual.isMasked ? (
+              <MaskedPieceSvg color={dragVisual.color} theme={theme} />
+            ) : (
+              <PieceSvg
+                type={dragVisual.type}
+                color={dragVisual.color}
+                theme={theme}
+                isHungryKing={mode === 'hungry-kings'}
+              />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
