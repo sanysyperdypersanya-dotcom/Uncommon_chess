@@ -154,7 +154,7 @@ export function ChessBoardMulti2D({
   const animateMoveRef = useRef(animateMove);
   animateMoveRef.current = animateMove;
   const floatingDragRef = useRef<HTMLDivElement | null>(null);
-  const suppressClickCellRef = useRef<string | null>(null);
+  const suppressClickRef = useRef<{ cellId: string; until: number } | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const onCellClickRef = useRef(onCellClick);
   const onCellDropRef = useRef(onCellDrop);
@@ -302,14 +302,20 @@ export function ChessBoardMulti2D({
     cellId: string,
   ) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (!canDrag) return;
+    if (!canDrag) {
+      suppressClickRef.current = null;
+      return;
+    }
     const piece = pieceMap.get(cellId);
     const isLegalTarget = legalMap.has(cellId);
-    if (!piece || piece.color !== snapshot.turnColor || isLegalTarget) return;
+    if (!piece || piece.color !== snapshot.turnColor || isLegalTarget) {
+      suppressClickRef.current = null;
+      return;
+    }
 
     e.preventDefault();
     const wasSelected = selectedCell === cellId;
-    suppressClickCellRef.current = cellId;
+    suppressClickRef.current = { cellId, until: performance.now() + 800 };
     if (!wasSelected) {
       onCellClickRef.current(cellId);
     }
@@ -321,7 +327,7 @@ export function ChessBoardMulti2D({
 
     const onMove = (ev: PointerEvent) => {
       const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
-      if (!dragActivated && dist > 4) {
+      if (!dragActivated && dist > 7) {
         dragActivated = true;
         document.body.style.cursor = 'grabbing';
         currentOver = hitTestCell(ev.clientX, ev.clientY);
@@ -365,11 +371,7 @@ export function ChessBoardMulti2D({
       const wasDragging = dragActivated;
       const dropCell = hitTestCell(ev.clientX, ev.clientY);
       setDragVisual(null);
-      window.setTimeout(() => {
-        if (suppressClickCellRef.current === cellId) {
-          suppressClickCellRef.current = null;
-        }
-      }, 0);
+      suppressClickRef.current = { cellId, until: performance.now() + 800 };
 
       if (!wasDragging) {
         if (wasSelected) onCellClickRef.current(cellId);
@@ -387,9 +389,7 @@ export function ChessBoardMulti2D({
 
     const onCancel = () => {
       cleanup();
-      if (suppressClickCellRef.current === cellId) {
-        suppressClickCellRef.current = null;
-      }
+      suppressClickRef.current = null;
       setDragVisual(null);
     };
 
@@ -525,10 +525,15 @@ export function ChessBoardMulti2D({
               data-board-sq={cell.id}
               onPointerDown={(e) => handleCellPointerDown(e, cell.id)}
               onClick={() => {
-                if (suppressClickCellRef.current === cell.id) {
-                  suppressClickCellRef.current = null;
+                if (
+                  suppressClickRef.current &&
+                  suppressClickRef.current.cellId === cell.id &&
+                  performance.now() <= suppressClickRef.current.until
+                ) {
+                  suppressClickRef.current = null;
                   return;
                 }
+                suppressClickRef.current = null;
                 onCellClick(cell.id);
               }}
               className={

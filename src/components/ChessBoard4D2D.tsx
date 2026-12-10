@@ -129,7 +129,7 @@ export function ChessBoard4D2D({
   const animateMoveRef = useRef(animateMove);
   animateMoveRef.current = animateMove;
   const floatingDragRef = useRef<HTMLDivElement | null>(null);
-  const suppressClickKeyRef = useRef<Square4DKey | null>(null);
+  const suppressClickRef = useRef<{ key: Square4DKey; until: number } | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const onSquareClickRef = useRef(onSquareClick);
   const onSquareDropRef = useRef(onSquareDrop);
@@ -288,12 +288,13 @@ export function ChessBoard4D2D({
       piece.color !== effectiveDraggableColor ||
       isLegalTarget
     ) {
+      suppressClickRef.current = null;
       return;
     }
 
     e.preventDefault();
     const wasSelected = selectedSquare === key;
-    suppressClickKeyRef.current = key;
+    suppressClickRef.current = { key, until: performance.now() + 800 };
     if (!wasSelected) {
       onSquareClickRef.current(key);
     }
@@ -305,7 +306,7 @@ export function ChessBoard4D2D({
 
     const onMove = (ev: PointerEvent) => {
       const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
-      if (!dragActivated && dist > 4) {
+      if (!dragActivated && dist > 7) {
         dragActivated = true;
         document.body.style.cursor = 'grabbing';
         currentOver = hitTestSquare4D(ev.clientX, ev.clientY);
@@ -349,11 +350,7 @@ export function ChessBoard4D2D({
       const wasDragging = dragActivated;
       const dropKey = hitTestSquare4D(ev.clientX, ev.clientY);
       setDragVisual(null);
-      window.setTimeout(() => {
-        if (suppressClickKeyRef.current === key) {
-          suppressClickKeyRef.current = null;
-        }
-      }, 0);
+      suppressClickRef.current = { key, until: performance.now() + 800 };
 
       if (!wasDragging) {
         if (wasSelected) onSquareClickRef.current(key);
@@ -371,9 +368,7 @@ export function ChessBoard4D2D({
 
     const onCancel = () => {
       cleanup();
-      if (suppressClickKeyRef.current === key) {
-        suppressClickKeyRef.current = null;
-      }
+      suppressClickRef.current = null;
       setDragVisual(null);
     };
 
@@ -481,11 +476,19 @@ export function ChessBoard4D2D({
                         type="button"
                         data-board-sq={key}
                         onPointerDown={(e) => handleSquarePointerDown(e, key)}
+                        onKeyDown={() => {
+                          suppressClickRef.current = null;
+                        }}
                         onClick={() => {
-                          if (suppressClickKeyRef.current === key) {
-                            suppressClickKeyRef.current = null;
+                          if (
+                            suppressClickRef.current &&
+                            suppressClickRef.current.key === key &&
+                            performance.now() <= suppressClickRef.current.until
+                          ) {
+                            suppressClickRef.current = null;
                             return;
                           }
+                          suppressClickRef.current = null;
                           onSquareClick(key);
                         }}
                         className={`relative flex items-center justify-center w-full h-full focus:outline-none ${
